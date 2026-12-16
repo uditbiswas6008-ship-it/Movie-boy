@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Movie-boy Reels</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0b0d12; color: #f4f6fb; min-height: 100vh; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 12px 16px; background: #131722; border-bottom: 1px solid #23293a;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { font-weight: 700; font-size: 1.05rem; }
+    .btn {
+      background: #2563eb; color: #fff; border: none; border-radius: 8px;
+      padding: 8px 12px; font-size: 0.88rem; cursor: pointer;
+    }
+    .btn.secondary { background: #23293a; }
+    .container { max-width: 520px; margin: 0 auto; padding: 16px; }
+    .reel-card {
+      background: #131722; border: 1px solid #23293a; border-radius: 14px;
+      overflow: hidden; margin-bottom: 18px;
+    }
+    .video-wrap { position: relative; background: #000; aspect-ratio: 9 / 14; }
+    video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .status-msg {
+      position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72);
+      display: none; align-items: center; justify-content: center;
+      text-align: center; padding: 16px; font-size: 0.92rem; color: #fca5a5;
+    }
+    .status-msg.show { display: flex; }
+    .meta { padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .title { font-weight: 600; font-size: 0.98rem; }
+    .sub { font-size: 0.82rem; color: #9ca3af; margin-top: 3px; }
+    .controls { display: flex; gap: 8px; padding: 0 14px 14px; }
+    .admin-panel {
+      display: none; background: #131722; border: 1px solid #2b3348;
+      border-radius: 14px; padding: 16px; margin-bottom: 18px;
+    }
+    .admin-panel.open { display: block; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 0.85rem; margin-bottom: 5px; color: #cbd5e1; }
+    .field input {
+      width: 100%; padding: 9px 11px; border-radius: 8px;
+      border: 1px solid #2b3348; background: #0b0d12; color: #fff;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">Movie-boy Reels</div>
+    <button class="btn secondary" id="toggleAdminBtn">Admin</button>
+  </header>
+
+  <main class="container">
+    <section class="admin-panel" id="adminPanel">
+      <h3 style="margin-bottom: 12px; font-size: 1rem;">নতুন রিল / ভিডিও যোগ করুন</h3>
+      <form id="addReelForm">
+        <div class="field">
+          <label for="reelTitle">শিরোনাম</label>
+          <input type="text" id="reelTitle" placeholder="ভিডিওর নাম লিখুন" required />
+        </div>
+        <div class="field">
+          <label for="reelVideoUrl">সরাসরি ভিডিও লিংক (HTTPS MP4)</label>
+          <input type="url" id="reelVideoUrl" placeholder="https://example.com/video.mp4" required />
+        </div>
+        <div class="field">
+          <label for="reelThumbUrl">কাস্টম থাম্বনেইল ইমেজ লিংক (ঐচ্ছিক)</label>
+          <input type="url" id="reelThumbUrl" placeholder="https://example.com/thumb.jpg" />
+        </div>
+        <button type="submit" class="btn">সেভ ও যুক্ত করুন</button>
+      </form>
+    </section>
+
+    <section id="feed"></section>
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getFirestore, collection, addDoc, getDocs, updateDoc, doc, increment
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    // এখানে আপনার নিজের Firebase config বসান
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_AUTH_DOMAIN",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_STORAGE_BUCKET",
+      messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const hasFirebaseConfig = firebaseConfig.apiKey && firebaseConfig.apiKey !== "YOUR_API_KEY";
+    const db = hasFirebaseConfig ? getFirestore(initializeApp(firebaseConfig)) : null;
+
+    const STORAGE_KEY = "movie_boy_reels_fallback_v1";
+    const countedInSession = new Set(); // একই সেশনে অটো/বারবার ভিউজ বাড়ানো আটকাতে
+
+    const feedEl = document.getElementById("feed");
+    const adminPanel = document.getElementById("adminPanel");
+    const toggleAdminBtn = document.getElementById("toggleAdminBtn");
+    const addReelForm = document.getElementById("addReelForm");
+
+    toggleAdminBtn.addEventListener("click", () => {
+      adminPanel.classList.toggle("open");
+    });
+
+    function isValidHttpUrl(url) {
+      try {
+        const parsed = new URL(url);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+      } catch {
+        return false;
+      }
+    }
+
+    async function loadReels() {
+      if (db) {
+        const snap = await getDocs(collection(db, "reels"));
+        return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      }
+      const local = localStorage.getItem(STORAGE_KEY);
+      return local ? JSON.parse(local) : [];
+    }
+
+    async function saveNewReel(item) {
+      if (db) {
+        const ref = await addDoc(collection(db, "reels"), item);
+        return { id: ref.id, ...item };
+      }
+      const list = await loadReels();
+      const created = { id: String(Date.now()), ...item };
+      list.unshift(created);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      return created;
+    }
+
+    // ভিউ তখনই বাড়বে যখন ব্যবহারকারী প্লে চাপবে এবং ওই আইডি আগে গণনা হয়নি
+    async function recordSingleView(reel, viewTextEl) {
+      if (countedInSession.has(reel.id)) return;
+      countedInSession.add(reel.id);
+
+      const nextViews = (Number(reel.views) || 0) + 1;
+      reel.views = nextViews;
+      viewTextEl.textContent = `Views: ${nextViews}`;
+
+      if (db && !String(reel.id).startsWith("local_")) {
+        try {
+          await updateDoc(doc(db, "reels", reel.id), { views: increment(1) });
+        } catch (err) {
+          console.error("View update failed:", err);
+        }
+      } else {
+        const list = await loadReels();
+        const updated = list.map((r) => (r.id === reel.id ? { ...r, views: nextViews } : r));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      }
+    }
+
+    function renderReels(reels) {
+      feedEl.innerHTML = "";
+      if (!reels.length) {
+        feedEl.innerHTML = `<p style="color:#9ca3af; text-align:center; padding:24px;">কোনো রিল যুক্ত করা হয়নি। Admin থেকে নতুন রিল যোগ করুন।</p>`;
+        return;
+      }
+
+      reels.forEach((reel) => {
+        const card = document.createElement("article");
+        card.className = "reel-card";
+
+        const videoWrap = document.createElement("div");
+        videoWrap.className = "video-wrap";
+
+        const video = document.createElement("video");
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        if (reel.thumbUrl && isValidHttpUrl(reel.thumbUrl)) {
+          video.poster = reel.thumbUrl;
+        }
+
+        const statusMsg = document.createElement("div");
+        statusMsg.className = "status-msg";
+
+        const validSrc = isValidHttpUrl(reel.videoUrl);
+        if (!validSrc) {
+          statusMsg.textContent = "সঠিক HTTPS ভিডিও লিংক পাওয়া যায়নি।";
+          statusMsg.classList.add("show");
+        } else {
+          video.src = reel.videoUrl;
+          video.addEventListener("error", () => {
+            statusMsg.textContent = "ভিডিওটি লোড বা প্লে করা যাচ্ছে না (লিংক বা সার্ভার অ্যাক্সেস যাচাই করুন)।";
+            statusMsg.classList.add("show");
+          });
+          video.addEventListener("loadedmetadata", () => {
+            statusMsg.classList.remove("show");
+          });
+        }
+
+        videoWrap.appendChild(video);
+        videoWrap.appendChild(statusMsg);
+
+        const meta = document.createElement("div");
+        meta.className = "meta";
+
+        const info = document.createElement("div");
+        const titleEl = document.createElement("div");
+        titleEl.className = "title";
+        titleEl.textContent = reel.title || "Untitled Reel";
+
+        const viewEl = document.createElement("div");
+        viewEl.className = "sub";
+        viewEl.textContent = `Views: ${Number(reel.views) || 0}`;
+
+        info.appendChild(titleEl);
+        info.appendChild(viewEl);
+        meta.appendChild(info);
+
+        const controls = document.createElement("div");
+        controls.className = "controls";
+
+        const playBtn = document.createElement("button");
+        playBtn.className = "btn";
+        playBtn.textContent = "Play";
+        playBtn.addEventListener("click", async () => {
+          if (!validSrc) return;
+          try {
+            await video.play();
+            await recordSingleView(reel, viewEl);
+          } catch {
+            statusMsg.textContent = "ব্রাউজার ভিডিও প্লে আটকে দিয়েছে বা লিংকটি সচল নয়।";
+            statusMsg.classList.add("show");
+          }
+        });
+
+        video.addEventListener("play", () => {
+          recordSingleView(reel, viewEl);
+        });
+
+        controls.appendChild(playBtn);
+
+        card.appendChild(videoWrap);
+        card.appendChild(meta);
+        card.appendChild(controls);
+        feedEl.appendChild(card);
+      });
+    }
+
+    addReelForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = document.getElementById("reelTitle").value.trim();
+      const videoUrl = document.getElementById("reelVideoUrl").value.trim();
+      const thumbUrl = document.getElementById("reelThumbUrl").value.trim();
+
+      if (!isValidHttpUrl(videoUrl)) {
+        alert("দয়া করে https:// দিয়ে শুরু হওয়া একটি সঠিক ভিডিও লিংক দিন।");
+        return;
+      }
+      if (thumbUrl && !isValidHttpUrl(thumbUrl)) {
+        alert("থাম্বনেইল লিংকটি দিলে তা https:// দিয়ে শুরু হতে হবে।");
+        return;
+      }
+
+      const newItem = {
+        title,
+        videoUrl,
+        thumbUrl: thumbUrl || "",
+        views: 0,
+        createdAt: Date.now()
+      };
+
+      await saveNewReel(newItem);
+      addReelForm.reset();
+      const updated = await loadReels();
+      renderReels(updated);
+    });
+
+    const initialReels = await loadReels();
+    renderReels(initialReels);
+  </script>
+</body>
+  </html>
